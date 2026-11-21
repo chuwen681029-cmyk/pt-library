@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>圖書 QR 標籤列印</title>
+<script src="https://unpkg.com/qrcode-generator@1.4.4/qrcode.js"></script>
+<style>
+  body { font-family:"Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif; margin:0; padding:16px; color:#202124; }
+  .tool { max-width:720px; }
+  textarea { width:100%; height:160px; font-size:15px; padding:10px; border:1px solid #c4c7c5; border-radius:8px; box-sizing:border-box; }
+  button { padding:10px 16px; font-size:15px; border:0; border-radius:8px; background:#1a73e8; color:#fff; margin:8px 8px 0 0; }
+  p { color:#5f6368; font-size:14px; }
+  #sheet { display:grid; grid-template-columns:repeat(3, 60mm); gap:4mm; margin-top:16px; }
+  .lab { width:60mm; height:30mm; border:1px dashed #bbb; display:flex; align-items:center; gap:2mm; padding:2mm; box-sizing:border-box; overflow:hidden; }
+  .lab svg { width:24mm; height:24mm; flex:none; }
+  .lab .id { font-weight:700; font-size:13pt; }
+  .lab .tt { font-size:8pt; line-height:1.25; max-height:3.8em; overflow:hidden; }
+  .lab .sys { font-size:7pt; color:#666; margin-top:1mm; }
+  @media print {
+    .tool { display:none; }
+    body { padding:0; }
+    @page { size:A4; margin:10mm; }
+    .lab { border-color:#ddd; break-inside:avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="tool">
+  <h2>圖書 QR 標籤列印</h2>
+  <p>從圖書試算表「書目」選取「書號」和「書名」兩欄（例如 A2:B20），複製後貼到下方，一行一本。<br>
+     通常只需印 PT 開頭（沒有 ISBN）的書；有 ISBN 的書直接掃書背條碼即可。</p>
+  <textarea id="src" placeholder="PT001	物理治療臨床講義&#10;PT002	科內自編運動處方手冊"></textarea>
+  <div>
+    <button onclick="make()">產生標籤</button>
+    <button onclick="window.print()">列印</button>
+  </div>
+  <p>A4 一頁 27 張（60×30mm）。可用一般 A4 貼紙或列印後裁切、透明膠帶貼在書背內側。</p>
+</div>
+<div id="sheet"></div>
+<script>
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  function make() {
+    const lines = document.getElementById('src').value.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    document.getElementById('sheet').innerHTML = lines.map(l => {
+      const [id, ...rest] = l.split(/\t|,|，/);
+      const qr = qrcode(0, 'M'); qr.addData(id.trim()); qr.make();
+      return `<div class="lab">${qr.createSvgTag({ cellSize: 4, margin: 0 })}
+        <div><div class="id">${esc(id.trim())}</div><div class="tt">${esc(rest.join(' ').trim())}</div><div class="sys">復健部圖書</div></div></div>`;
+    }).join('');
+  }
+</script>
+</body>
+</html>

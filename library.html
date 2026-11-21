@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>圖書借閱</title>
+<script>
+  /* ===== 只需改這兩行 ===== */
+  const LIFF_ID = '填入差勤系統的 LIFF ID';
+  const LIB_API = '填入圖書系統 Apps Script 網址（/exec 結尾）';
+</script>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  :root { --main:#1a73e8; --ok:#188038; --warn:#e37400; --bad:#c5221f; --line:#e0e3e7; --bg:#f6f8fb; --muted:#5f6368; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif; background:var(--bg); color:#202124; }
+  header { background:var(--main); color:#fff; padding:14px 16px 12px; }
+  header h1 { margin:0; font-size:19px; }
+  header small { opacity:.9; font-size:13px; }
+  nav { display:flex; background:#fff; border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; overflow-x:auto; }
+  nav button { flex:1; min-width:64px; border:0; background:none; padding:11px 4px; font-size:14px; color:var(--muted); border-bottom:3px solid transparent; }
+  nav button.on { color:var(--main); border-bottom-color:var(--main); font-weight:600; }
+  main { max-width:760px; margin:0 auto; padding:14px; }
+  .row { display:flex; gap:8px; margin-bottom:10px; }
+  input, select, textarea { flex:1; width:100%; padding:11px 12px; font-size:16px; border:1px solid #c4c7c5; border-radius:8px; background:#fff; font-family:inherit; }
+  .b { padding:11px 14px; font-size:15px; border:0; border-radius:8px; background:var(--main); color:#fff; white-space:nowrap; font-family:inherit; }
+  .b.sec { background:#fff; color:var(--main); border:1px solid var(--main); }
+  .b.ok { background:var(--ok); } .b.warn { background:var(--warn); }
+  .b.big { width:100%; padding:16px; font-size:17px; margin-bottom:8px; }
+  .b:disabled { opacity:.5; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:10px; }
+  .card h2 { font-size:16px; margin:0 0 10px; }
+  .t { font-weight:600; font-size:16px; }
+  .meta { font-size:13px; color:var(--muted); margin-top:3px; }
+  .book { display:flex; justify-content:space-between; gap:10px; }
+  .tag { display:inline-block; font-size:12px; padding:2px 8px; border-radius:10px; white-space:nowrap; }
+  .tag.ok { background:#e6f4ea; color:var(--ok); } .tag.warn { background:#fef7e0; color:var(--warn); }
+  .tag.bad { background:#fce8e6; color:var(--bad); } .tag.gray { background:#f1f3f4; color:var(--muted); }
+  .msg { padding:12px; border-radius:8px; margin:0 0 10px; font-size:15px; white-space:pre-line; }
+  .msg.ok { background:#e6f4ea; color:var(--ok); } .msg.err { background:#fce8e6; color:var(--bad); }
+  .actions { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+  .actions .b { flex:1; }
+  label { display:block; font-size:13px; color:var(--muted); margin-bottom:8px; }
+  label input, label select, label textarea { margin-top:3px; }
+  .kpi { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-bottom:10px; }
+  .kpi div { background:#fff; border:1px solid var(--line); border-radius:12px; padding:10px; text-align:center; }
+  .kpi b { display:block; font-size:22px; } .kpi span { font-size:12px; color:var(--muted); }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:7px 5px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; } td.n { text-align:right; }
+  .muted { color:var(--muted); font-size:14px; }
+  .hide { display:none !important; }
+  #modal { position:fixed; inset:0; background:rgba(0,0,0,.85); z-index:20; display:flex; flex-direction:column; justify-content:center; padding:16px; }
+  #modal p { color:#fff; text-align:center; margin:10px 0; }
+  #reader { background:#000; border-radius:12px; overflow:hidden; }
+  #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#323232; color:#fff; padding:10px 16px; border-radius:8px; font-size:14px; z-index:30; max-width:90%; }
+  @media (max-width:520px) { .kpi { grid-template-columns:repeat(2,1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="sysName">圖書借閱</h1>
+  <small id="who">登入中…</small>
+</header>
+<nav id="nav" class="hide">
+  <button data-tab="scan" class="on">📷 借還</button>
+  <button data-tab="search">🔍 查書</button>
+  <button data-tab="mine">👤 我的</button>
+  <button data-tab="build" class="adm hide">➕ 建檔</button>
+  <button data-tab="stats" class="adm hide">📊 統計</button>
+</nav>
+
+<main>
+  <div id="boot" class="muted">載入中…</div>
+
+  <!-- 借還：掃描 → 顯示書籍 → 借／還／續借 -->
+  <section id="scan" class="hide">
+    <div class="grid2">
+      <button class="b big" onclick="scanThen(showBook)">📷 掃描條碼</button>
+      <button class="b big sec" onclick="photoThen(showBook)">🖼 拍照辨識</button>
+    </div>
+    <div class="row">
+      <input id="code" placeholder="或輸入 ISBN／書號" inputmode="text" autocomplete="off">
+      <button class="b" onclick="showBook($('code').value)">查詢</button>
+    </div>
+    <div id="scanMsg"></div>
+    <div id="scanResult"></div>
+  </section>
+
+  <!-- 查書 -->
+  <section id="search" class="hide">
+    <div class="row">
+      <input id="q" placeholder="書名、作者、分類、櫃位…" autocomplete="off">
+      <button class="b" onclick="doSearch()">搜尋</button>
+    </div>
+    <div id="bookList"></div>
+  </section>
+
+  <!-- 我的借閱 -->
+  <section id="mine" class="hide">
+    <div id="mineMsg"></div>
+    <div id="mineList" class="muted">載入中…</div>
+  </section>
+
+  <!-- 建檔（管理者） -->
+  <section id="build" class="hide">
+    <div class="card">
+      <h2>這一批的預設值</h2>
+      <div class="grid2">
+        <label>存放位置<input id="defLoc" placeholder="例：A櫃-1"></label>
+        <label>分類<input id="defCat" placeholder="例：骨科"></label>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="autoNext" checked style="width:auto;flex:none"> 儲存後自動掃下一本</label>
+    </div>
+    <div class="grid2">
+      <button class="b big" onclick="scanThen(isbnLookup)">📷 掃 ISBN</button>
+      <button class="b big sec" onclick="photoThen(isbnLookup)">🖼 拍照辨識</button>
+    </div>
+    <div class="row">
+      <input id="isbnIn" placeholder="或輸入 ISBN" inputmode="numeric" autocomplete="off">
+      <button class="b" onclick="isbnLookup($('isbnIn').value)">查詢</button>
+    </div>
+    <button class="b sec" style="width:100%;margin-bottom:10px" onclick="openForm({noIsbn:true})">沒有 ISBN 的書（自動編 PT 書號）</button>
+    <div id="buildMsg"></div>
+    <div id="buildForm"></div>
+    <p class="muted" id="buildCount"></p>
+  </section>
+
+  <!-- 統計（管理者） -->
+  <section id="stats" class="hide"><div id="statBox" class="muted">載入中…</div></section>
+</main>
+
+<!-- 相機掃描視窗 -->
+<div id="modal" class="hide">
+  <div id="reader"></div>
+  <p>把條碼放進框內，自動辨識</p>
+  <button class="b sec" onclick="closeCam()" style="align-self:center;min-width:140px">取消</button>
+</div>
+<input type="file" id="photoInput" accept="image/*" capture="environment" class="hide">
+<div id="fileReader" style="display:none"></div>
+<div id="toast" class="hide"></div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const store = { get(k){ try { return localStorage.getItem(k) || ''; } catch(e){ return ''; } },
+                  set(k,v){ try { localStorage.setItem(k,v); } catch(e){} } };
+  let ME = null, built = 0;
+
+  function toast(t){ const el=$('toast'); el.textContent=t; el.classList.remove('hide'); clearTimeout(toast.h); toast.h=setTimeout(()=>el.classList.add('hide'),3000); }
+  function msg(el, text, ok){ $(el).innerHTML = text ? `<div class="msg ${ok?'ok':'err'}">${esc(text)}</div>` : ''; }
+
+  /* ---------- 後端 API ---------- */
+  async function api(action, data = {}) {
+    const res = await fetch(LIB_API, { method:'POST', headers:{ 'Content-Type':'text/plain;charset=utf-8' },
+      body: JSON.stringify(Object.assign({ action, idToken: liff.getIDToken() }, data)) });
+    const j = await res.json();
+    if (!j.ok) {
+      if (j.code === 'TOKEN_EXPIRED' && !sessionStorage.getItem('relogin')) {
+        try { sessionStorage.setItem('relogin','1'); } catch(e){}
+        liff.logout(); liff.login({ redirectUri: location.href });
+        return new Promise(()=>{});
+      }
+      throw new Error(j.error);
+    }
+    try { sessionStorage.removeItem('relogin'); } catch(e){}
+    return j.data;
+  }
+
+  /* ---------- 啟動 ---------- */
+  (async () => {
+    try {
+      await liff.init({ liffId: LIFF_ID });
+      if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
+      ME = await api('me');
+      $('sysName').textContent = ME.sys || '圖書借閱'; document.title = ME.sys || '圖書借閱';
+      $('who').textContent = `${ME.name}（${ME.id}）${ME.admin ? '・管理者' : ''}・可借 ${ME.max} 本，借期 ${ME.days} 天`;
+      if (ME.admin) document.querySelectorAll('.adm').forEach(e => e.classList.remove('hide'));
+      $('boot').classList.add('hide'); $('nav').classList.remove('hide');
+      $('defLoc').value = store.get('defLoc'); $('defCat').value = store.get('defCat');
+      showTab('scan');
+    } catch (e) { $('boot').innerHTML = `<div class="msg err">${esc(e.message || e)}</div>`; $('who').textContent = ''; }
+  })();
+
+  document.querySelectorAll('nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
+  function showTab(t) {
+    document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+    document.querySelectorAll('main section').forEach(s => s.classList.toggle('hide', s.id !== t));
+    if (t === 'search' && !$('bookList').innerHTML) doSearch();
+    if (t === 'mine') loadMine();
+    if (t === 'stats') loadStats();
+  }
+
+  /* ---------- 掃描（相機即時／拍照） ---------- */
+  function formats() { const F = Html5QrcodeSupportedFormats; return [F.EAN_13, F.EAN_8, F.UPC_A, F.CODE_128, F.CODE_39, F.QR_CODE]; }
+  let cam = null, camDone = false;
+  async function scanThen(cb) {
+    $('modal').classList.remove('hide'); camDone = false;
+    cam = new Html5Qrcode('reader', { formatsToSupport: formats(), verbose: false });
+    try {
+      await cam.start({ facingMode: 'environment' },
+        { fps: 10, qrbox: (w, h) => ({ width: Math.floor(w * 0.85), height: Math.max(80, Math.floor(Math.min(w, h) * 0.45)) }) },
+        async text => { if (camDone) return; camDone = true; if (navigator.vibrate) navigator.vibrate(80); await closeCam(); cb(text); });
+    } catch (e) {
+      await closeCam();
+      toast('無法開啟相機，請改用「拍照辨識」');
+    }
+  }
+  async function closeCam() {
+    $('modal').classList.add('hide');
+    if (cam) { try { if (cam.isScanning) await cam.stop(); cam.clear(); } catch (e) {} cam = null; }
+  }
+  function photoThen(cb) {
+    const inp = $('photoInput'); inp.value = '';
+    inp.onchange = async () => {
+      const f = inp.files[0]; if (!f) return;
+      toast('辨識中…');
+      const r = new Html5Qrcode('fileReader', { formatsToSupport: formats(), verbose: false });
+      try { const text = await r.scanFile(f, false); cb(text); }
+      catch (e) { toast('找不到條碼，請拍近一點、對焦清楚再試'); }
+      try { r.clear(); } catch (e) {}
+    };
+    inp.click();
+  }
+
+  /* ---------- 借還 ---------- */
+  $('code').addEventListener('keydown', e => { if (e.key === 'Enter') showBook($('code').value); });
+  function tagOf(b) {
+    if (b.status === '在架') return '<span class="tag ok">在架</span>';
+    if (b.status === '借出') return `<span class="tag warn">借出中・${esc(b.due)} 到期</span>`;
+    return `<span class="tag gray">${esc(b.status)}</span>`;
+  }
+  async function showBook(code, keepMsg) {
+    code = String(code || '').trim(); if (!code) return;
+    $('code').value = code; if (!keepMsg) msg('scanMsg', '');
+    $('scanResult').innerHTML = '<p class="muted">查詢中…</p>';
+    try {
+      const b = await api('lookup', { code });
+      const acts = [];
+      if (b.canBorrow) acts.push(`<button class="b ok" onclick="act('borrow','${esc(b.id)}')">借這本</button>`);
+      if (b.canReturn) acts.push(`<button class="b warn" onclick="act('giveBack','${esc(b.id)}')">${b.mine ? '還書' : '代為還書'}</button>`);
+      if (b.canRenew) acts.push(`<button class="b sec" onclick="act('renew','${esc(b.id)}')">續借</button>`);
+      const who = b.mine ? '・您借閱中' : (b.borrower ? '・借閱人 ' + esc(b.borrower) : '');
+      $('scanResult').innerHTML = `<div class="card">
+        <div class="t">${esc(b.title)}</div>
+        <div class="meta">${esc(b.author)}${b.year ? '・' + esc(b.year) : ''}</div>
+        <div class="meta">書號 ${esc(b.id)}${b.loc ? '・📍' + esc(b.loc) : ''}</div>
+        <div style="margin-top:8px">${tagOf(b)}<span class="meta">${who}</span></div>
+        ${acts.length ? `<div class="actions">${acts.join('')}</div>` : (b.status === '借出' ? '<p class="muted">這本書目前被借走了</p>' : '')}
+      </div>`;
+    } catch (e) { $('scanResult').innerHTML = ''; msg('scanMsg', e.message, false); }
+  }
+  async function act(action, id) {
+    document.querySelectorAll('#scanResult .b').forEach(b => b.disabled = true);
+    try { const r = await api(action, { code: id }); msg('scanMsg', r.msg, true); }
+    catch (e) { msg('scanMsg', e.message, false); }
+    showBook(id, true);
+  }
+
+  /* ---------- 查書 ---------- */
+  $('q').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+  async function doSearch() {
+    $('bookList').innerHTML = '<p class="muted">搜尋中…</p>';
+    try {
+      const list = await api('search', { q: $('q').value });
+      $('bookList').innerHTML = list.length ? `<p class="muted">共 ${list.length} 筆</p>` + list.map(b => `
+        <div class="card book" onclick="showTab('scan');showBook('${esc(b.id)}')">
+          <div><div class="t">${esc(b.title)}</div>
+            <div class="meta">${esc(b.author)}${b.year ? '・' + esc(b.year) : ''}</div>
+            <div class="meta">${b.cat ? esc(b.cat) + '・' : ''}${b.loc ? '📍' + esc(b.loc) : ''}</div></div>
+          <div>${tagOf(b)}</div>
+        </div>`).join('') : '<p class="muted">查無符合的書籍</p>';
+    } catch (e) { $('bookList').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+  }
+
+  /* ---------- 我的借閱 ---------- */
+  async function loadMine() {
+    try {
+      const d = await api('myLoans');
+      const cur = d.current.length ? d.current.map(l => {
+        const tag = l.left < 0 ? `<span class="tag bad">逾期 ${-l.left} 天</span>`
+          : l.left <= 2 ? `<span class="tag warn">剩 ${l.left} 天</span>` : `<span class="tag ok">剩 ${l.left} 天</span>`;
+        return `<div class="card book"><div><div class="t">${esc(l.title)}</div>
+          <div class="meta">借出 ${esc(l.out)}・應還 ${esc(l.due)}</div></div>
+          <div style="text-align:right">${tag}${l.canRenew ? `<div style="margin-top:8px"><button class="b sec" onclick="renewMine('${esc(l.id)}')">續借</button></div>` : ''}</div></div>`;
+      }).join('') : '<p class="muted">目前沒有借閱中的書</p>';
+      const his = d.history.length ? `<div class="card"><h2>最近歸還</h2><table><tr><th>書名</th><th>借出</th><th>歸還</th></tr>
+        ${d.history.map(h => `<tr><td>${esc(h.title)}</td><td>${esc(h.out)}</td><td>${esc(h.back)}</td></tr>`).join('')}</table></div>` : '';
+      $('mineList').innerHTML = `<p>借閱中 <b>${d.current.length}</b>／${d.max} 本・累計 ${d.total} 次</p>${cur}${his}`;
+    } catch (e) { $('mineList').innerHTML = ''; msg('mineMsg', e.message, false); }
+  }
+  async function renewMine(id) {
+    try { const r = await api('renew', { code: id }); msg('mineMsg', r.msg, true); }
+    catch (e) { msg('mineMsg', e.message, false); }
+    loadMine();
+  }
+
+  /* ---------- 建檔 ---------- */
+  $('defLoc').onchange = () => store.set('defLoc', $('defLoc').value);
+  $('defCat').onchange = () => store.set('defCat', $('defCat').value);
+  $('isbnIn').addEventListener('keydown', e => { if (e.key === 'Enter') isbnLookup($('isbnIn').value); });
+  async function isbnLookup(code) {
+    code = String(code || '').trim(); if (!code) return;
+    msg('buildMsg', ''); $('buildForm').innerHTML = '<p class="muted">查詢書籍資料中…</p>';
+    try {
+      const r = await api('isbn', { code });
+      if (r.exists) {
+        $('buildForm').innerHTML = '';
+        msg('buildMsg', `這本已建檔：《${r.book.title}》${r.book.loc ? '，位置 ' + r.book.loc : ''}`, false);
+        return;
+      }
+      openForm(Object.assign({ isbn: r.isbn }, r.info || {}), !r.info);
+    } catch (e) { $('buildForm').innerHTML = ''; msg('buildMsg', e.message, false); }
+  }
+  function openForm(d, notFound) {
+    msg('buildMsg', '');
+    const f = (k, label, ph) => `<label>${label}<input id="f_${k}" value="${esc(d[k] || '')}" placeholder="${ph || ''}"></label>`;
+    $('buildForm').innerHTML = `<div class="card">
+      <h2>${d.noIsbn ? '無 ISBN 書籍（存檔後自動編號）' : 'ISBN ' + esc(d.isbn)}</h2>
+      ${notFound ? '<div class="msg err">網路上查不到這本書，請手動輸入書名</div>' : (d.source ? `<p class="muted">資料來源：${esc(d.source)}，請確認</p>` : '')}
+      ${f('title', '書名 *')}${f('author', '作者')}
+      <div class="grid2">${f('publisher', '出版社')}${f('year', '出版年')}</div>
+      <div class="grid2">
+        <label>分類<input id="f_cat" value="${esc($('defCat').value)}"></label>
+        <label>存放位置<input id="f_loc" value="${esc($('defLoc').value)}"></label>
+      </div>
+      ${f('note', '備註')}
+      <div class="actions"><button class="b ok" id="saveBtn">儲存</button><button class="b sec" onclick="$('buildForm').innerHTML=''">取消</button></div>
+    </div>`;
+    $('saveBtn').onclick = () => saveBook(d);
+    if (!d.title) $('f_title').focus();
+  }
+  async function saveBook(d) {
+    $('saveBtn').disabled = true;
+    const v = k => $('f_' + k).value.trim();
+    try {
+      const r = await api('addBook', { book: { noIsbn: !!d.noIsbn, isbn: d.isbn || '', title: v('title'), author: v('author'),
+        publisher: v('publisher'), year: v('year'), cat: v('cat'), loc: v('loc'), note: v('note') } });
+      built++; $('buildCount').textContent = `本次已建檔 ${built} 本`;
+      $('buildForm').innerHTML = ''; $('isbnIn').value = '';
+      msg('buildMsg', r.msg, true);
+      if (!d.noIsbn && $('autoNext').checked) setTimeout(() => scanThen(isbnLookup), 600);
+    } catch (e) { $('saveBtn').disabled = false; msg('buildMsg', e.message, false); }
+  }
+
+  /* ---------- 統計 ---------- */
+  async function loadStats() {
+    $('statBox').innerHTML = '<p class="muted">讀取中…</p>';
+    try {
+      const s = await api('stats');
+      const tbl = (h, rows) => `<table><tr>${h.map(x => `<th>${x}</th>`).join('')}</tr>${rows}</table>`;
+      const none = '<p class="muted">尚無資料</p>';
+      $('statBox').innerHTML = `
+        <div class="kpi">
+          <div><b>${s.total}</b><span>館藏</span></div>
+          <div><b>${s.onLoan}</b><span>借出中</span></div>
+          <div><b style="color:${s.overdueN ? 'var(--bad)' : 'inherit'}">${s.overdueN}</b><span>逾期</span></div>
+          <div><b>${s.thisMonth}</b><span>本月借出</span></div>
+        </div>
+        <div class="card"><h2>目前逾期</h2>${s.overdue.length ? tbl(['書名','借閱人','應還日','逾期'],
+          s.overdue.map(o => `<tr><td>${esc(o.book)}</td><td>${esc(o.name)}</td><td>${esc(o.due)}</td><td class="n">${o.days} 天</td></tr>`).join('')) : '<p class="muted">沒有逾期 👍</p>'}</div>
+        <div class="card"><h2>熱門書籍 TOP10</h2>${s.topBooks.length ? tbl(['書名','次數'],
+          s.topBooks.map(b => `<tr><td>${esc(b.name)}</td><td class="n">${b.n}</td></tr>`).join('')) : none}</div>
+        <div class="card"><h2>借閱人次數 TOP10</h2>${s.topUsers.length ? tbl(['姓名','次數'],
+          s.topUsers.map(u => `<tr><td>${esc(u.name)}</td><td class="n">${u.n}</td></tr>`).join('')) : none}</div>
+        <div class="card"><h2>近六個月借出量</h2>${tbl(['月份','本數'],
+          s.monthly.map(m => `<tr><td>${esc(m.m)}</td><td class="n">${m.n}</td></tr>`).join(''))}</div>`;
+    } catch (e) { $('statBox').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+  }
+</script>
+</body>
+</html>
