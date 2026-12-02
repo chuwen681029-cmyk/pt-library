@@ -64,6 +64,10 @@
   .bk { display:flex; gap:12px; }
   .bk .info { flex:1; min-width:0; }
   textarea { min-height:90px; resize:vertical; }
+  .chips { display:flex; gap:6px; overflow-x:auto; padding-bottom:6px; margin-bottom:6px; -webkit-overflow-scrolling:touch; }
+  .chip { flex:none; border:1px solid #c4c7c5; background:#fff; color:#3c4043; border-radius:16px; padding:6px 12px; font-size:14px; font-family:inherit; }
+  .chip.on { background:var(--main); border-color:var(--main); color:#fff; }
+  .grp { font-weight:600; color:var(--muted); font-size:14px; margin:14px 2px 6px; }
   @media (max-width:520px) { .kpi { grid-template-columns:repeat(2,1fr); } }
 </style>
 </head>
@@ -100,9 +104,16 @@
   <!-- 查書 -->
   <section id="search" class="hide">
     <div class="row">
-      <input id="q" placeholder="書名、作者、分類、櫃位…" autocomplete="off">
-      <button class="b" onclick="doSearch()">搜尋</button>
+      <input id="q" type="search" placeholder="輸入書名、作者…" autocomplete="off">
+      <select id="sortSel" style="flex:none;width:auto">
+        <option value="cat">依分類</option>
+        <option value="title">依書名</option>
+        <option value="new">最新進書</option>
+        <option value="hot">熱門</option>
+        <option value="avail">可借優先</option>
+      </select>
     </div>
+    <div class="chips" id="catChips"></div>
     <div id="bookList"></div>
   </section>
 
@@ -116,10 +127,8 @@
   <section id="build" class="hide">
     <div class="card">
       <h2>這一批的預設值</h2>
-      <div class="grid2">
-        <label>存放位置<input id="defLoc" placeholder="例：A櫃-1"></label>
-        <label>分類<input id="defCat" placeholder="例：骨科"></label>
-      </div>
+      <label>存放位置<input id="defLoc" placeholder="例：A櫃-1"></label>
+      <p class="muted" style="margin:0 0 8px">分類會依書名自動判斷，可在表單裡修改</p>
       <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="autoNext" checked style="width:auto;flex:none"> 掃條碼建檔時，儲存後自動掃下一本</label>
     </div>
     <button class="b big" onclick="aiShot()">📄 拍版權頁（AI 辨識）</button>
@@ -198,7 +207,8 @@
       $('who').textContent = `${ME.name}（${ME.id}）${ME.admin ? '・管理者' : ''}・可借 ${ME.max} 本，借期 ${ME.days} 天`;
       if (ME.admin) document.querySelectorAll('.adm').forEach(e => e.classList.remove('hide'));
       $('boot').classList.add('hide'); $('nav').classList.remove('hide');
-      $('defLoc').value = store.get('defLoc'); $('defCat').value = store.get('defCat');
+      $('defLoc').value = store.get('defLoc');
+      $('sortSel').value = store.get('sort') || 'cat';
       showTab('scan');
     } catch (e) { $('boot').innerHTML = `<div class="msg err">${esc(e.message || e)}</div>`; $('who').textContent = ''; }
   })();
@@ -207,7 +217,7 @@
   function showTab(t) {
     document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
     document.querySelectorAll('main section').forEach(s => s.classList.toggle('hide', s.id !== t));
-    if (t === 'search' && !$('bookList').innerHTML) doSearch();
+    if (t === 'search') doSearch();
     if (t === 'mine') loadMine();
     if (t === 'stats') loadStats();
   }
@@ -325,22 +335,71 @@
     showBook(id, true);
   }
 
-  /* ---------- 查書 ---------- */
-  $('q').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+  /* ---------- 查書（一次載入，在手機上篩選與排序） ---------- */
+  let BOOKS = [], CAT = '';
+  const coll = new Intl.Collator('zh-Hant-TW', { numeric: true, sensitivity: 'base' });
+  $('q').addEventListener('input', renderBooks);
+  $('sortSel').addEventListener('change', () => { store.set('sort', $('sortSel').value); renderBooks(); });
   async function doSearch() {
-    $('bookList').innerHTML = '<p class="muted">搜尋中…</p>';
-    try {
-      const list = await api('search', { q: $('q').value });
-      $('bookList').innerHTML = list.length ? `<p class="muted">共 ${list.length} 筆</p>` + list.map(b => `
-        <div class="card bk" onclick="showTab('scan');showBook('${esc(b.id)}')">
-          ${coverImg(b.cover)}
-          <div class="info"><div class="t">${esc(b.title)}</div>
-            <div class="meta">${esc(b.author)}${b.year ? '・' + esc(b.year) : ''}</div>
-            <div class="meta">${b.cat ? esc(b.cat) + '・' : ''}${b.loc ? '📍' + esc(b.loc) : ''}</div>
-            <div style="margin-top:4px">${tagOf(b)}</div>
-</div>
-        </div>`).join('') : '<p class="muted">查無符合的書籍</p>';
-    } catch (e) { $('bookList').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+    if (!BOOKS.length) $('bookList').innerHTML = '<p class="muted">載入中…</p>';
+    try { BOOKS = await api('search', { q: '' }); renderBooks(); }
+    catch (e) { $('bookList').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+  }
+  function catOrder(c) { const i = (ME.cats || []).indexOf(c || '其他'); return i < 0 ? 999 : i; }
+  function renderBooks() {
+    const q = $('q').value.trim().toLowerCase();
+    const sort = $('sortSel').value;
+    // 分類按鈕（依設定的順序，只列出有書的分類）
+    const cnt = {};
+    BOOKS.forEach(b => { const c = b.cat || '其他'; cnt[c] = (cnt[c] || 0) + 1; });
+    const cats = Object.keys(cnt).sort((a, b) => catOrder(a) - catOrder(b) || coll.compare(a, b));
+    if (CAT && !cnt[CAT]) CAT = '';
+    $('catChips').innerHTML = [`<button class="chip${CAT ? '' : ' on'}" data-c="">全部 ${BOOKS.length}</button>`]
+      .concat(cats.map(c => `<button class="chip${CAT === c ? ' on' : ''}" data-c="${esc(c)}">${esc(c)} ${cnt[c]}</button>`)).join('');
+    $('catChips').querySelectorAll('.chip').forEach(el => el.onclick = () => { CAT = el.dataset.c; renderBooks(); });
+
+    let list = BOOKS.filter(b => (!CAT || (b.cat || '其他') === CAT) &&
+      (!q || [b.title, b.author, b.id, b.cat, b.publisher].join(' ').toLowerCase().includes(q)));
+    const byTitle = (a, b) => coll.compare(a.title, b.title);
+    const sorters = {
+      cat: (a, b) => catOrder(a.cat) - catOrder(b.cat) || coll.compare(a.cat || '', b.cat || '') || byTitle(a, b),
+      title: byTitle,
+      new: (a, b) => b.added - a.added,
+      hot: (a, b) => b.n - a.n || byTitle(a, b),
+      avail: (a, b) => (a.status === '在架' ? 0 : 1) - (b.status === '在架' ? 0 : 1) || byTitle(a, b)
+    };
+    list = list.slice().sort(sorters[sort] || byTitle);
+    if (!list.length) { $('bookList').innerHTML = '<p class="muted">查無符合的書籍</p>'; return; }
+
+    const card = b => `
+      <div class="card bk" onclick="showTab('scan');showBook('${esc(b.id)}')">
+        ${coverImg(b.cover)}
+        <div class="info"><div class="t">${esc(b.title)}</div>
+          <div class="meta">${esc(b.author)}${b.year ? '・' + esc(b.year) : ''}</div>
+          <div class="meta">${esc(b.cat || '其他')}${sort === 'hot' ? '・借閱 ' + b.n + ' 次' : ''}</div>
+          <div style="margin-top:4px">${tagOf(b)}</div>
+        </div>
+      </div>`;
+    let html = `<p class="muted">共 ${list.length} 本</p>`;
+    if (sort === 'cat' && !CAT) {
+      let cur = null;
+      list.forEach(b => {
+        const c = b.cat || '其他';
+        if (c !== cur) { cur = c; html += `<div class="grp">${esc(c)}（${list.filter(x => (x.cat || '其他') === c).length} 本）</div>`; }
+        html += card(b);
+      });
+    } else html += list.map(card).join('');
+    $('bookList').innerHTML = html;
+  }
+
+  /** 依書名猜分類（規則由後端提供） */
+  function guessCat(text) {
+    const t = String(text || '').toLowerCase();
+    for (const [cat, keys] of (ME.rules || [])) {
+      if ((ME.cats || []).length && !ME.cats.includes(cat)) continue;
+      if (keys.some(k => t.includes(k))) return cat;
+    }
+    return (ME.cats || []).includes('其他') ? '其他' : '';
   }
 
   /* ---------- 我的借閱 ---------- */
@@ -367,7 +426,6 @@
 
   /* ---------- 建檔 ---------- */
   $('defLoc').onchange = () => store.set('defLoc', $('defLoc').value);
-  $('defCat').onchange = () => store.set('defCat', $('defCat').value);
   $('isbnIn').addEventListener('keydown', e => { if (e.key === 'Enter') isbnLookup($('isbnIn').value); });
   async function isbnLookup(code) {
     code = String(code || '').trim(); if (!code) return;
@@ -395,7 +453,11 @@
       ${f('title', '書名 *')}${f('author', '作者')}
       <div class="grid2">${f('publisher', '出版社')}${f('year', '出版年', '', 'numeric')}</div>
       <div class="grid2">
-        <label>分類<input id="f_cat" value="${esc($('defCat').value)}"></label>
+        <label>分類<select id="f_cat">${(() => {
+          const cur = d.cat || guessCat((d.title || '') + ' ' + (d.note || ''));
+          const opts = (ME.cats || []).slice(); if (cur && !opts.includes(cur)) opts.push(cur);
+          return opts.map(c => `<option${c === cur ? ' selected' : ''}>${esc(c)}</option>`).join('');
+        })()}</select></label>
         <label>存放位置<input id="f_loc" value="${esc($('defLoc').value)}"></label>
       </div>
       ${f('note', '備註（版次等）')}
@@ -406,6 +468,14 @@
       <div class="actions"><button class="b ok" id="saveBtn">儲存</button><button class="b sec" onclick="$('buildForm').innerHTML=''">取消</button></div>
     </div>`;
     $('saveBtn').onclick = () => saveBook(d);
+    // 書名改了、分類還沒手動選過 → 重新自動判斷
+    let catTouched = !!d.cat;
+    $('f_cat').onchange = () => { catTouched = true; };
+    $('f_title').addEventListener('input', () => {
+      if (catTouched) return;
+      const g = guessCat($('f_title').value + ' ' + $('f_note').value);
+      if (g) $('f_cat').value = g;
+    });
     $('coverBtn').onclick = async () => {
       $('coverBtn').disabled = true; $('coverBtn').textContent = '上傳中…';
       try {
