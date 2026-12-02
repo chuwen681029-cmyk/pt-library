@@ -56,6 +56,14 @@
   #modal p { color:#fff; text-align:center; margin:10px 0; }
   #reader { background:#000; border-radius:12px; overflow:hidden; }
   #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#323232; color:#fff; padding:10px 16px; border-radius:8px; font-size:14px; z-index:30; max-width:90%; }
+  .cov { width:64px; height:88px; object-fit:cover; border-radius:6px; background:#eef1f5; flex:none; border:1px solid var(--line); }
+  .cov.big { width:120px; height:166px; }
+  .nocov { display:flex; align-items:center; justify-content:center; font-size:26px; color:#b0b6bd; }
+  .sum { font-size:13px; color:#3c4043; margin-top:6px; line-height:1.5; }
+  .clamp { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .bk { display:flex; gap:12px; }
+  .bk .info { flex:1; min-width:0; }
+  textarea { min-height:90px; resize:vertical; }
   @media (max-width:520px) { .kpi { grid-template-columns:repeat(2,1fr); } }
 </style>
 </head>
@@ -112,11 +120,13 @@
         <label>存放位置<input id="defLoc" placeholder="例：A櫃-1"></label>
         <label>分類<input id="defCat" placeholder="例：骨科"></label>
       </div>
-      <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="autoNext" checked style="width:auto;flex:none"> 儲存後自動掃下一本</label>
+      <label style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" id="autoNext" checked style="width:auto;flex:none"> 掃條碼建檔時，儲存後自動掃下一本</label>
     </div>
+    <button class="b big" onclick="aiShot()">📄 拍版權頁（AI 辨識）</button>
+    <p class="muted" style="margin:0 0 10px">拍書名頁背面印有書名、作者、ISBN 的那一頁，整頁入鏡、字要清楚。</p>
     <div class="grid2">
-      <button class="b big" onclick="scanThen(isbnLookup)">📷 掃 ISBN</button>
-      <button class="b big sec" onclick="photoThen(isbnLookup)">🖼 拍照辨識</button>
+      <button class="b big sec" onclick="scanThen(isbnLookup)">📷 掃 ISBN 條碼</button>
+      <button class="b big sec" onclick="photoThen(isbnLookup)">🖼 拍條碼辨識</button>
     </div>
     <div class="row">
       <input id="isbnIn" placeholder="或輸入 ISBN" inputmode="numeric" autocomplete="off">
@@ -139,6 +149,8 @@
   <button class="b sec" onclick="closeCam()" style="align-self:center;min-width:140px">取消</button>
 </div>
 <input type="file" id="photoInput" accept="image/*" capture="environment" class="hide">
+<input type="file" id="aiInput" accept="image/*" capture="environment" class="hide">
+<input type="file" id="coverInput" accept="image/*" capture="environment" class="hide">
 <div id="fileReader" style="display:none"></div>
 <div id="toast" class="hide"></div>
 
@@ -225,6 +237,26 @@
     inp.click();
   }
 
+  /* ---------- 封面 ---------- */
+  const coverImg = (url, big) => url
+    ? `<img class="cov${big ? ' big' : ''}" src="${esc(url)}" loading="lazy" alt="封面" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'cov nocov${big ? ' big' : ''}',textContent:'📘'}))">`
+    : `<div class="cov nocov${big ? ' big' : ''}">📘</div>`;
+  /** 拍封面 → 上傳 → 回傳 {cover,url,summary,warn} */
+  function takeCover(meta) {
+    return new Promise((resolve, reject) => {
+      const inp = $('coverInput'); inp.value = '';
+      inp.onchange = async () => {
+        const file = inp.files[0]; if (!file) return;
+        try {
+          toast('封面上傳中，AI 撰寫簡介…');
+          const image = await shrink(file, 900);
+          resolve(await api('cover', Object.assign({ image, mime: 'image/jpeg' }, meta)));
+        } catch (e) { reject(e); }
+      };
+      inp.click();
+    });
+  }
+
   /* ---------- 借還 ---------- */
   $('code').addEventListener('keydown', e => { if (e.key === 'Enter') showBook($('code').value); });
   function tagOf(b) {
@@ -243,14 +275,58 @@
       if (b.canReturn) acts.push(`<button class="b warn" onclick="act('giveBack','${esc(b.id)}')">${b.mine ? '還書' : '代為還書'}</button>`);
       if (b.canRenew) acts.push(`<button class="b sec" onclick="act('renew','${esc(b.id)}')">續借</button>`);
       const who = b.mine ? '・您借閱中' : (b.borrower ? '・借閱人 ' + esc(b.borrower) : '');
+      const adm = ME.admin ? `<div class="actions">
+          <button class="b sec" onclick="recover('${esc(b.id)}')">📷 ${b.cover ? '重拍' : '補拍'}封面</button>
+          <button class="b sec" onclick="editSummary('${esc(b.id)}')">✏️ 編輯簡介</button>
+          ${(!b.cover || !b.summary) ? `<button class="b sec" onclick="webFill('${esc(b.id)}')">🌐 網路補抓</button>` : ''}</div>` : '';
       $('scanResult').innerHTML = `<div class="card">
-        <div class="t">${esc(b.title)}</div>
-        <div class="meta">${esc(b.author)}${b.year ? '・' + esc(b.year) : ''}</div>
-        <div class="meta">書號 ${esc(b.id)}${b.loc ? '・📍' + esc(b.loc) : ''}</div>
-        <div style="margin-top:8px">${tagOf(b)}<span class="meta">${who}</span></div>
+        <div class="bk">${coverImg(b.cover, true)}<div class="info">
+          <div class="t">${esc(b.title)}</div>
+          <div class="meta">${esc(b.author)}${b.year ? '・' + esc(b.year) : ''}</div>
+          <div class="meta">${b.publisher ? esc(b.publisher) + '・' : ''}書號 ${esc(b.id)}</div>
+          <div class="meta">${b.loc ? '📍' + esc(b.loc) : ''}${b.cat ? '・' + esc(b.cat) : ''}</div>
+          <div style="margin-top:8px">${tagOf(b)}<span class="meta">${who}</span></div>
+        </div></div>
+        ${b.summary ? `<div class="sum">${esc(b.summary)}</div>` : ''}
+        <div id="sumEdit"></div>
         ${acts.length ? `<div class="actions">${acts.join('')}</div>` : (b.status === '借出' ? '<p class="muted">這本書目前被借走了</p>' : '')}
+        ${adm}
       </div>`;
+      showBook.cur = b;
     } catch (e) { $('scanResult').innerHTML = ''; msg('scanMsg', e.message, false); }
+  }
+  async function recover(id) {
+    const b = showBook.cur;
+    try {
+      const r = await takeCover({ title: b.title, author: b.author, summary: !b.summary });
+      await api('updateBook', Object.assign({ code: id, cover: r.cover }, (!b.summary && r.summary) ? { summary: r.summary } : {}));
+      msg('scanMsg', '封面已更新' + (r.warn ? '\n' + r.warn : ''), !r.warn);
+    } catch (e) { msg('scanMsg', e.message, false); }
+    showBook(id, true);
+  }
+  async function webFill(id) {
+    const b = showBook.cur;
+    msg('scanMsg', '🌐 正在網路上找封面與簡介…', true);
+    try {
+      const r = await api('enrich', { isbn: /^97[89]\d{10}$/.test(b.id) ? b.id : '', title: b.title, author: b.author, wantSummary: !b.summary });
+      const up = { code: id };
+      if (r.coverUrl && !b.cover) up.cover = r.coverUrl;
+      if (r.summary && !b.summary) up.summary = r.summary;
+      if (up.cover === undefined && up.summary === undefined) { msg('scanMsg', '網路上找不到這本書的封面或介紹' + (r.note ? '（' + r.note + '）' : ''), false); return; }
+      await api('updateBook', up);
+      msg('scanMsg', '已補上' + [up.cover ? '封面（' + r.coverSource + '）' : '', up.summary ? '簡介（' + r.summarySource + '）' : ''].filter(Boolean).join('、'), true);
+    } catch (e) { msg('scanMsg', e.message, false); }
+    showBook(id, true);
+  }
+  function editSummary(id) {
+    const b = showBook.cur;
+    $('sumEdit').innerHTML = `<label>簡介<textarea id="sumTxt">${esc(b.summary)}</textarea></label>
+      <div class="actions"><button class="b ok" id="sumSave">儲存簡介</button><button class="b sec" onclick="$('sumEdit').innerHTML=''">取消</button></div>`;
+    $('sumSave').onclick = async () => {
+      try { await api('updateBook', { code: id, summary: $('sumTxt').value }); msg('scanMsg', '簡介已更新', true); }
+      catch (e) { msg('scanMsg', e.message, false); }
+      showBook(id, true);
+    };
   }
   async function act(action, id) {
     document.querySelectorAll('#scanResult .b').forEach(b => b.disabled = true);
@@ -266,11 +342,13 @@
     try {
       const list = await api('search', { q: $('q').value });
       $('bookList').innerHTML = list.length ? `<p class="muted">共 ${list.length} 筆</p>` + list.map(b => `
-        <div class="card book" onclick="showTab('scan');showBook('${esc(b.id)}')">
-          <div><div class="t">${esc(b.title)}</div>
+        <div class="card bk" onclick="showTab('scan');showBook('${esc(b.id)}')">
+          ${coverImg(b.cover)}
+          <div class="info"><div class="t">${esc(b.title)}</div>
             <div class="meta">${esc(b.author)}${b.year ? '・' + esc(b.year) : ''}</div>
-            <div class="meta">${b.cat ? esc(b.cat) + '・' : ''}${b.loc ? '📍' + esc(b.loc) : ''}</div></div>
-          <div>${tagOf(b)}</div>
+            <div class="meta">${b.cat ? esc(b.cat) + '・' : ''}${b.loc ? '📍' + esc(b.loc) : ''}</div>
+            <div style="margin-top:4px">${tagOf(b)}</div>
+            ${b.summary ? `<div class="sum clamp">${esc(b.summary)}</div>` : ''}</div>
         </div>`).join('') : '<p class="muted">查無符合的書籍</p>';
     } catch (e) { $('bookList').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
   }
@@ -316,33 +394,107 @@
   }
   function openForm(d, notFound) {
     msg('buildMsg', '');
-    const f = (k, label, ph) => `<label>${label}<input id="f_${k}" value="${esc(d[k] || '')}" placeholder="${ph || ''}"></label>`;
+    const f = (k, label, ph, mode) => `<label>${label}<input id="f_${k}" value="${esc(d[k] || '')}" placeholder="${ph || ''}"${mode ? ' inputmode="' + mode + '"' : ''}></label>`;
+    const head = d.noIsbn ? '無 ISBN 書籍（存檔後自動編 PT 書號）' : (d.source === 'AI 辨識' ? '📄 AI 辨識結果，請核對' : 'ISBN ' + esc(d.isbn));
     $('buildForm').innerHTML = `<div class="card">
-      <h2>${d.noIsbn ? '無 ISBN 書籍（存檔後自動編號）' : 'ISBN ' + esc(d.isbn)}</h2>
-      ${notFound ? '<div class="msg err">網路上查不到這本書，請手動輸入書名</div>' : (d.source ? `<p class="muted">資料來源：${esc(d.source)}，請確認</p>` : '')}
+      <h2>${head}</h2>
+      ${notFound ? '<div class="msg err">網路上查不到這本書，請手動輸入，或改用「拍版權頁」</div>' : ''}
+      ${d.warn ? `<div class="msg err">${esc(d.warn)}</div>` : ''}
+      ${d.source && d.source !== 'AI 辨識' ? `<p class="muted">資料來源：${esc(d.source)}，請確認</p>` : ''}
+      ${d.noIsbn ? '' : f('isbn', 'ISBN（留空＝改用 PT 書號）', '978…', 'numeric')}
       ${f('title', '書名 *')}${f('author', '作者')}
-      <div class="grid2">${f('publisher', '出版社')}${f('year', '出版年')}</div>
+      <div class="grid2">${f('publisher', '出版社')}${f('year', '出版年', '', 'numeric')}</div>
       <div class="grid2">
         <label>分類<input id="f_cat" value="${esc($('defCat').value)}"></label>
         <label>存放位置<input id="f_loc" value="${esc($('defLoc').value)}"></label>
       </div>
-      ${f('note', '備註')}
+      ${f('note', '備註（版次等）')}
+      <label>封面</label>
+      <div class="bk" style="margin-bottom:8px"><div id="fCover">${coverImg(d.coverUrl)}</div>
+        <div class="info"><button class="b sec" id="coverBtn" style="width:100%">📷 拍封面（AI 自動寫簡介）</button>
+        <p class="muted" id="enrichMsg" style="margin:6px 0 0">可略過，之後在「借還」頁掃書補拍</p></div></div>
+      <label>簡介<textarea id="f_summary" placeholder="拍封面後自動產生，也可以自己寫">${esc(d.summary || '')}</textarea></label>
       <div class="actions"><button class="b ok" id="saveBtn">儲存</button><button class="b sec" onclick="$('buildForm').innerHTML=''">取消</button></div>
     </div>`;
     $('saveBtn').onclick = () => saveBook(d);
+    $('coverBtn').onclick = async () => {
+      $('coverBtn').disabled = true; $('coverBtn').textContent = '上傳中…';
+      try {
+        const r = await takeCover({ title: $('f_title').value, author: $('f_author').value, summary: !$('f_summary').value.trim() });
+        d.cover = r.cover; d.coverUrl = r.url;
+        $('fCover').innerHTML = coverImg(r.url);
+        if (r.summary && !$('f_summary').value.trim()) $('f_summary').value = r.summary;
+        if (r.warn) toast(r.warn);
+      } catch (e) { toast(e.message); }
+      $('coverBtn').disabled = false; $('coverBtn').textContent = '📷 重拍封面';
+    };
     if (!d.title) $('f_title').focus();
+    if (d.isbn || d.title) autoEnrich(d);
+  }
+  /** 建檔表單：自動上網找封面與簡介 */
+  async function autoEnrich(d) {
+    const token = (autoEnrich.n = (autoEnrich.n || 0) + 1);
+    $('enrichMsg').textContent = '🌐 正在網路上找封面與簡介…';
+    try {
+      const r = await api('enrich', { isbn: $('f_isbn') ? $('f_isbn').value : '', title: $('f_title').value, author: $('f_author').value });
+      if (token !== autoEnrich.n || !$('enrichMsg')) return;   // 表單已換成別本
+      const notes = [];
+      if (r.coverUrl && !d.cover) { d.cover = r.coverUrl; d.coverUrl = r.coverUrl; $('fCover').innerHTML = coverImg(r.coverUrl); notes.push('封面：' + r.coverSource); }
+      if (r.summary && !$('f_summary').value.trim()) { $('f_summary').value = r.summary; notes.push('簡介：' + r.summarySource); }
+      if (r.note) notes.push(r.note);
+      $('enrichMsg').textContent = notes.join('；') || '網路上找不到資料，可以拍封面';
+      if (d.cover) $('coverBtn').textContent = '📷 改用自己拍的封面';
+    } catch (e) { if ($('enrichMsg')) $('enrichMsg').textContent = '自動查詢失敗：' + e.message; }
   }
   async function saveBook(d) {
     $('saveBtn').disabled = true;
-    const v = k => $('f_' + k).value.trim();
+    const v = k => $('f_' + k) ? $('f_' + k).value.trim() : '';
+    const isbn = d.noIsbn ? '' : v('isbn');
     try {
-      const r = await api('addBook', { book: { noIsbn: !!d.noIsbn, isbn: d.isbn || '', title: v('title'), author: v('author'),
-        publisher: v('publisher'), year: v('year'), cat: v('cat'), loc: v('loc'), note: v('note') } });
+      const r = await api('addBook', { book: { noIsbn: !isbn, isbn, title: v('title'), author: v('author'),
+        publisher: v('publisher'), year: v('year'), cat: v('cat'), loc: v('loc'), note: v('note'),
+        cover: d.cover || '', summary: v('summary') } });
       built++; $('buildCount').textContent = `本次已建檔 ${built} 本`;
       $('buildForm').innerHTML = ''; $('isbnIn').value = '';
       msg('buildMsg', r.msg, true);
-      if (!d.noIsbn && $('autoNext').checked) setTimeout(() => scanThen(isbnLookup), 600);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (d.source !== 'AI 辨識' && !d.noIsbn && $('autoNext').checked) setTimeout(() => scanThen(isbnLookup), 600);
     } catch (e) { $('saveBtn').disabled = false; msg('buildMsg', e.message, false); }
+  }
+
+  /* ---------- 拍版權頁 AI 辨識 ---------- */
+  function shrink(file, max) {
+    return new Promise((resolve, reject) => {
+      const img = new Image(), url = URL.createObjectURL(file);
+      img.onload = () => {
+        const k = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        resolve(c.toDataURL('image/jpeg', 0.85).split(',')[1]);
+      };
+      img.onerror = () => reject(new Error('無法讀取照片'));
+      img.src = url;
+    });
+  }
+  function aiShot() {
+    const inp = $('aiInput'); inp.value = '';
+    inp.onchange = async () => {
+      const file = inp.files[0]; if (!file) return;
+      msg('buildMsg', ''); $('buildForm').innerHTML = '<p class="muted">🤖 AI 辨識中，約 5～10 秒…</p>';
+      try {
+        const image = await shrink(file, 1600);
+        const r = await api('aiRead', { image, mime: 'image/jpeg' });
+        if (r.exists) {
+          $('buildForm').innerHTML = '';
+          msg('buildMsg', `這本已建檔：《${r.book.title}》${r.book.loc ? '，位置 ' + r.book.loc : ''}`, false);
+          return;
+        }
+        openForm(r.info, false);
+      } catch (e) { $('buildForm').innerHTML = ''; msg('buildMsg', e.message, false); }
+    };
+    inp.click();
   }
 
   /* ---------- 統計 ---------- */
