@@ -255,9 +255,9 @@
   }
 
   /* ---------- 封面 ---------- */
-  const coverImg = (url, big) => url
-    ? `<img class="cov${big ? ' big' : ''}" src="${esc(url)}" loading="lazy" alt="封面" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'cov nocov${big ? ' big' : ''}',textContent:'📘'}))">`
-    : `<div class="cov nocov${big ? ' big' : ''}">📘</div>`;
+  const coverImg = (url, big, equip) => url
+    ? `<img class="cov${big ? ' big' : ''}" src="${esc(url)}" loading="lazy" alt="封面" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'cov nocov${big ? ' big' : ''}',textContent:'${equip ? '🔌' : '📘'}'}))">`
+    : `<div class="cov nocov${big ? ' big' : ''}">${equip ? '🔌' : '📘'}</div>`;
   /** 拍封面 → 上傳 → 回傳 {cover,url,summary,warn} */
   function takeCover(meta) {
     return new Promise((resolve, reject) => {
@@ -288,22 +288,25 @@
     try {
       const b = await api('lookup', { code });
       const acts = [];
-      if (b.canBorrow) acts.push(`<button class="b ok" onclick="act('borrow','${esc(b.id)}')">借這本</button>`);
-      if (b.canReturn) acts.push(`<button class="b warn" onclick="act('giveBack','${esc(b.id)}')">${b.mine ? '還書' : '代為還書'}</button>`);
+      const eq = b.type === '設備';
+      if (b.canBorrow) acts.push(`<button class="b ok" onclick="act('borrow','${esc(b.id)}')">${eq ? '借用' : '借這本'}</button>`);
+      if (b.canReturn) acts.push(`<button class="b warn" onclick="${eq && b.parts ? 'partsCheck' : 'act'}('giveBack','${esc(b.id)}')">${b.mine ? (eq ? '歸還' : '還書') : '代為歸還'}</button>`);
       if (b.canRenew) acts.push(`<button class="b sec" onclick="act('renew','${esc(b.id)}')">續借</button>`);
       const who = b.mine ? '・您借閱中' : (b.borrower ? '・借閱人 ' + esc(b.borrower) : '');
       const adm = ME.admin ? `<div class="actions">
           <button class="b sec" onclick="recover('${esc(b.id)}')">📷 ${b.cover ? '重拍' : '補拍'}封面</button>
           ${!b.cover && /^97[89]\d{10}$/.test(b.id) ? `<button class="b sec" onclick="webFill('${esc(b.id)}')">🌐 網路抓封面</button>` : ''}</div>` : '';
       $('scanResult').innerHTML = `<div class="card">
-        <div class="bk">${coverImg(b.cover, true)}<div class="info">
+        <div class="bk">${coverImg(b.cover, true, eq)}<div class="info">
           <div class="t">${esc(b.title)}</div>
+          ${eq ? `<div class="meta">教學設備・編號 ${esc(b.id)}</div>${b.parts ? `<div class="meta">配件：${esc(b.parts)}</div>` : ''}` : `
           <div class="meta">${esc(b.author)}${b.year ? '・' + esc(b.year) : ''}</div>
-          <div class="meta">${b.publisher ? esc(b.publisher) + '・' : ''}書號 ${esc(b.id)}</div>
+          <div class="meta">${b.publisher ? esc(b.publisher) + '・' : ''}書號 ${esc(b.id)}</div>`}
           <div class="meta">${b.loc ? '📍' + esc(b.loc) : ''}${b.cat ? '・' + esc(b.cat) : ''}</div>
           <div style="margin-top:8px">${tagOf(b)}<span class="meta">${who}</span></div>
         </div></div>
-        ${acts.length ? `<div class="actions">${acts.join('')}</div>` : (b.status === '借出' ? '<p class="muted">這本書目前被借走了</p>' : '')}
+        <div id="partsBox"></div>
+        ${acts.length ? `<div class="actions">${acts.join('')}</div>` : (b.status === '借出' ? `<p class="muted">${eq ? '這項設備' : '這本書'}目前被借走了</p>` : '')}
         ${adm}
       </div>`;
       showBook.cur = b;
@@ -327,6 +330,17 @@
       msg('scanMsg', '已補上封面（' + r.coverSource + '）', true);
     } catch (e) { msg('scanMsg', e.message, false); }
     showBook(id, true);
+  }
+  /** 設備歸還：逐項勾選配件，全部勾完才能歸還 */
+  function partsCheck(action, id) {
+    const parts = String(showBook.cur.parts).split(/[、,，]+/).map(x => x.trim()).filter(Boolean);
+    $('partsBox').innerHTML = `<div class="msg" style="background:#fef7e0;color:#7a4d00">請確認配件都已歸還：<br>
+      ${['主體：' + showBook.cur.title].concat(parts).map(p => `<label style="display:flex;gap:8px;align-items:center;margin:6px 0;color:inherit;font-size:15px">
+        <input type="checkbox" class="pc" style="width:auto;flex:none"> ${esc(p)}</label>`).join('')}
+      <button class="b warn" id="pcGo" disabled style="margin-top:6px">配件齊全，確認歸還</button></div>`;
+    const boxes = [...document.querySelectorAll('.pc')];
+    boxes.forEach(x => x.onchange = () => { $('pcGo').disabled = !boxes.every(y => y.checked); });
+    $('pcGo').onclick = () => act(action, id);
   }
   async function act(action, id) {
     document.querySelectorAll('#scanResult .b').forEach(b => b.disabled = true);
@@ -373,7 +387,7 @@
 
     const card = b => `
       <div class="card bk" onclick="showTab('scan');showBook('${esc(b.id)}')">
-        ${coverImg(b.cover)}
+        ${coverImg(b.cover, false, b.type === '設備')}
         <div class="info"><div class="t">${esc(b.title)}</div>
           <div class="meta">${esc(b.author)}${b.year ? '・' + esc(b.year) : ''}</div>
           <div class="meta">${esc(b.cat || '其他')}${sort === 'hot' ? '・借閱 ' + b.n + ' 次' : ''}</div>
