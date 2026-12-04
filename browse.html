@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>復健部圖書 書目查詢</title>
+<script>
+  /* 圖書系統 Apps Script 網址（/exec 結尾），與 library.html 相同 */
+  const LIB_API = 'https://script.google.com/macros/s/AKfycbzJPzKnZe5W0j5Zqr7lVejGCsC82SURMgngR56YZ7SDqD7RtxwswE_K-_SHG6J_BMUj/exec';
+</script>
+<style>
+  :root { --main:#1a73e8; --ok:#188038; --warn:#e37400; --line:#e0e3e7; --bg:#f6f8fb; --muted:#5f6368; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif; background:var(--bg); color:#202124; }
+  header { background:var(--main); color:#fff; padding:16px; }
+  header h1 { margin:0; font-size:20px; }
+  header small { opacity:.9; font-size:13px; }
+  main { max-width:1100px; margin:0 auto; padding:14px; }
+  .bar { display:flex; gap:8px; margin-bottom:10px; position:sticky; top:0; background:var(--bg); padding:8px 0; z-index:5; }
+  input, select { padding:11px 12px; font-size:16px; border:1px solid #c4c7c5; border-radius:8px; background:#fff; font-family:inherit; }
+  input { flex:1; min-width:0; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
+  .chip { border:1px solid #c4c7c5; background:#fff; color:#3c4043; border-radius:16px; padding:6px 12px; font-size:14px; font-family:inherit; cursor:pointer; }
+  .chip.on { background:var(--main); border-color:var(--main); color:#fff; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; overflow:hidden; cursor:pointer; display:flex; flex-direction:column; }
+  .card:hover { box-shadow:0 2px 8px rgba(0,0,0,.12); }
+  .cov { width:100%; aspect-ratio:3/4; object-fit:cover; background:#eef1f5; display:block; }
+  .nocov { display:flex; align-items:center; justify-content:center; font-size:40px; color:#b0b6bd; }
+  .info { padding:10px; }
+  .t { font-weight:600; font-size:14px; line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .meta { font-size:12px; color:var(--muted); margin-top:4px; }
+  .tag { display:inline-block; font-size:12px; padding:2px 8px; border-radius:10px; margin-top:6px; }
+  .tag.ok { background:#e6f4ea; color:var(--ok); } .tag.warn { background:#fef7e0; color:var(--warn); } .tag.gray { background:#f1f3f4; color:var(--muted); }
+  .grp { font-weight:600; color:var(--muted); margin:18px 2px 8px; grid-column:1/-1; }
+  .muted { color:var(--muted); font-size:14px; }
+  #modal { position:fixed; inset:0; background:rgba(0,0,0,.5); display:flex; align-items:center; justify-content:center; padding:16px; z-index:20; }
+  #modal .box { background:#fff; border-radius:14px; max-width:560px; width:100%; padding:18px; display:flex; gap:16px; max-height:90vh; overflow:auto; }
+  #modal .box img, #modal .box .nocov { width:160px; flex:none; aspect-ratio:3/4; object-fit:cover; border-radius:8px; background:#eef1f5; }
+  #modal h2 { margin:0 0 8px; font-size:18px; }
+  #modal p { margin:4px 0; font-size:14px; }
+  .hint { background:#e8f0fe; color:#174ea6; padding:10px 12px; border-radius:8px; font-size:14px; margin-bottom:12px; }
+  .hide { display:none !important; }
+  @media (max-width:520px) { .grid { grid-template-columns:repeat(2,1fr); } #modal .box { flex-direction:column; } #modal .box img, #modal .box .nocov { width:120px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="sys">復健部圖書 書目查詢</h1>
+  <small>免登入瀏覽・想借書請用 LINE 開啟「圖書借閱」</small>
+</header>
+<main>
+  <div class="bar">
+    <input id="q" type="search" placeholder="輸入書名、作者、出版社…" autocomplete="off">
+    <select id="sortSel">
+      <option value="cat">依分類</option>
+      <option value="title">依書名</option>
+      <option value="new">最新進書</option>
+      <option value="hot">熱門</option>
+      <option value="avail">可借優先</option>
+    </select>
+  </div>
+  <div class="chips" id="chips"></div>
+  <div id="list" class="muted">載入中…</div>
+</main>
+
+<div id="modal" class="hide" onclick="if(event.target===this)this.classList.add('hide')">
+  <div class="box" id="mbox"></div>
+</div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const store = { get(k){ try { return localStorage.getItem(k) || ''; } catch(e){ return ''; } }, set(k,v){ try { localStorage.setItem(k,v); } catch(e){} } };
+  const coll = new Intl.Collator('zh-Hant-TW', { numeric:true, sensitivity:'base' });
+  let BOOKS = [], CATS = [], CAT = '';
+
+  const coverEl = url => url
+    ? `<img class="cov" src="${esc(url)}" loading="lazy" alt="封面" onerror="this.outerHTML='<div class=&quot;cov nocov&quot;>📘</div>'">`
+    : `<div class="cov nocov">📘</div>`;
+  const tagOf = b => b.status === '在架' ? '<span class="tag ok">在架可借</span>'
+    : b.status === '借出' ? `<span class="tag warn">借出中${b.due ? '・' + esc(b.due) + ' 到期' : ''}</span>`
+    : `<span class="tag gray">${esc(b.status)}</span>`;
+
+  (async () => {
+    $('sortSel').value = store.get('browseSort') || 'cat';
+    try {
+      const res = await fetch(LIB_API + '?action=catalog');
+      const j = await res.json();
+      if (!j.ok) throw new Error(j.error);
+      BOOKS = j.data.books; CATS = j.data.cats || [];
+      if (j.data.sys) { $('sys').textContent = j.data.sys + '・書目查詢'; document.title = $('sys').textContent; }
+      render();
+    } catch (e) { $('list').innerHTML = `<div class="hint">書目載入失敗：${esc(e.message || e)}。若在院內電腦，可能是院內網路擋住，請改用手機網路。</div>`; }
+  })();
+
+  $('q').addEventListener('input', render);
+  $('sortSel').addEventListener('change', () => { store.set('browseSort', $('sortSel').value); render(); });
+
+  function catOrder(c) { const i = CATS.indexOf(c || '其他'); return i < 0 ? 999 : i; }
+  function render() {
+    const q = $('q').value.trim().toLowerCase(), sort = $('sortSel').value;
+    const cnt = {}; BOOKS.forEach(b => { const c = b.cat || '其他'; cnt[c] = (cnt[c] || 0) + 1; });
+    const cats = Object.keys(cnt).sort((a, b) => catOrder(a) - catOrder(b) || coll.compare(a, b));
+    if (CAT && !cnt[CAT]) CAT = '';
+    $('chips').innerHTML = [`<button class="chip${CAT ? '' : ' on'}" data-c="">全部 ${BOOKS.length}</button>`]
+      .concat(cats.map(c => `<button class="chip${CAT === c ? ' on' : ''}" data-c="${esc(c)}">${esc(c)} ${cnt[c]}</button>`)).join('');
+    $('chips').querySelectorAll('.chip').forEach(el => el.onclick = () => { CAT = el.dataset.c; render(); });
+
+    const byTitle = (a, b) => coll.compare(a.title, b.title);
+    const sorters = {
+      cat: (a, b) => catOrder(a.cat) - catOrder(b.cat) || byTitle(a, b),
+      title: byTitle, new: (a, b) => b.added - a.added, hot: (a, b) => b.n - a.n || byTitle(a, b),
+      avail: (a, b) => (a.status === '在架' ? 0 : 1) - (b.status === '在架' ? 0 : 1) || byTitle(a, b)
+    };
+    const list = BOOKS.filter(b => (!CAT || (b.cat || '其他') === CAT) &&
+      (!q || [b.title, b.author, b.publisher, b.cat, b.id].join(' ').toLowerCase().includes(q))).sort(sorters[sort] || byTitle);
+    if (!list.length) { $('list').innerHTML = '<p class="muted">查無符合的書籍</p>'; return; }
+
+    const card = b => `<div class="card" data-id="${esc(b.id)}">${coverEl(b.cover)}
+      <div class="info"><div class="t">${esc(b.title)}</div><div class="meta">${esc(b.author)}</div>${tagOf(b)}</div></div>`;
+    let html = '';
+    if (sort === 'cat' && !CAT) {
+      let cur = null;
+      list.forEach(b => { const c = b.cat || '其他';
+        if (c !== cur) { cur = c; html += `<div class="grp">${esc(c)}（${cnt[c]} 本）</div>`; }
+        html += card(b); });
+    } else html = list.map(card).join('');
+    $('list').innerHTML = `<p class="muted">共 ${list.length} 本</p><div class="grid">${html}</div>`;
+    $('list').querySelectorAll('.card').forEach(el => el.onclick = () => detail(el.dataset.id));
+  }
+
+  function detail(id) {
+    const b = BOOKS.find(x => x.id === id); if (!b) return;
+    $('mbox').innerHTML = `${b.cover ? `<img src="${esc(b.cover)}" alt="封面">` : '<div class="nocov">📘</div>'}
+      <div><h2>${esc(b.title)}</h2>
+        ${b.author ? `<p>作者：${esc(b.author)}</p>` : ''}
+        ${b.publisher ? `<p>出版：${esc(b.publisher)}${b.year ? '・' + esc(b.year) : ''}</p>` : ''}
+        <p>分類：${esc(b.cat || '其他')}</p>
+        <p>書號：${esc(b.id)}</p>
+        ${b.loc ? `<p>存放：${esc(b.loc)}</p>` : ''}
+        ${tagOf(b)}
+        <p class="muted" style="margin-top:12px">想借這本書，請用 LINE 開啟「圖書借閱」掃描借書。</p>
+      </div>`;
+    $('modal').classList.remove('hide');
+  }
+</script>
+</body>
+</html>
