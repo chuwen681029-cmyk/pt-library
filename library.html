@@ -204,7 +204,7 @@
       if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
       ME = await api('me');
       $('sysName').textContent = ME.sys || '圖書借閱'; document.title = ME.sys || '圖書借閱';
-      $('who').textContent = `${ME.name}（${ME.id}）${ME.admin ? '・管理者' : ''}・可借 ${ME.max} 本，借期 ${ME.days} 天`;
+      $('who').textContent = `${ME.name}（${ME.id}）${ME.admin ? '・管理者' : ''}・${ME.ruleText}`;
       if (ME.admin) document.querySelectorAll('.adm').forEach(e => e.classList.remove('hide'));
       $('boot').classList.add('hide'); $('nav').classList.remove('hide');
       $('defLoc').value = store.get('defLoc');
@@ -407,8 +407,9 @@
     try {
       const d = await api('myLoans');
       const cur = d.current.length ? d.current.map(l => {
-        const tag = l.left < 0 ? `<span class="tag bad">逾期 ${-l.left} 天</span>`
-          : l.left <= 2 ? `<span class="tag warn">剩 ${l.left} 天</span>` : `<span class="tag ok">剩 ${l.left} 天</span>`;
+        const tag = l.overdue ? `<span class="tag bad">${l.left < 0 ? '逾期 ' + (-l.left) + ' 天' : '已超過還書時間'}</span>`
+          : l.left === 0 ? `<span class="tag warn">今天 ${esc(String(l.due).split(' ')[1] || '')} 前歸還</span>`
+          : l.left <= 1 ? `<span class="tag warn">剩 ${l.left} 天</span>` : `<span class="tag ok">剩 ${l.left} 天</span>`;
         return `<div class="card book"><div><div class="t">${esc(l.title)}</div>
           <div class="meta">借出 ${esc(l.out)}・應還 ${esc(l.due)}</div></div>
           <div style="text-align:right">${tag}${l.canRenew ? `<div style="margin-top:8px"><button class="b sec" onclick="renewMine('${esc(l.id)}')">續借</button></div>` : ''}</div></div>`;
